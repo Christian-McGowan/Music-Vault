@@ -40,14 +40,14 @@ describe("Recommendation API - Database Integration", () => {
   beforeAll(async () => {
     await db.execute(
       `INSERT INTO users (user_id, email, spotify_id)
-       VALUES (?, ?, ?)`,
-      [userId, `recommendation-${runId}@example.com`, null]
+      VALUES (?, ?, ?)`,
+                     [userId, `recommendation-${runId}@example.com`, null]
     );
 
     await db.execute(
       `INSERT INTO users (user_id, email, spotify_id)
-       VALUES (?, ?, ?)`,
-      [emptyUserId, `empty-recommendation-${runId}@example.com`, null]
+      VALUES (?, ?, ?)`,
+                     [emptyUserId, `empty-recommendation-${runId}@example.com`, null]
     );
 
     const preferred = await createTestSong(
@@ -59,8 +59,8 @@ describe("Recommendation API - Database Integration", () => {
 
     await db.execute(
       `INSERT INTO user_song_preferences (user_id, song_id)
-       VALUES (?, ?)`,
-      [userId, preferred.id]
+      VALUES (?, ?)`,
+                     [userId, preferred.id]
     );
 
     await createTestSong(
@@ -76,49 +76,66 @@ describe("Recommendation API - Database Integration", () => {
       ["rock"],
       400000
     );
+
+    // SCRUM-154: Additional integration test fixtures.
+
+    // Unrelated candidate with an expected similarity score of 0.
+    await createTestSong(
+      "zero-match",
+      "artist-99",
+      ["classical"],
+      500000
+    );
+
+    // Candidate with missing genre and duration metadata.
+    // Only the matching artist should contribute to its score.
+    await createTestSong(
+      "missing-metadata",
+      "artist-1",
+      [],
+      null
+    );
   });
 
   afterAll(async () => {
     // Clean up in foreign-key-safe order.
     try {
-        await db.execute(
-            "DELETE FROM user_song_preferences WHERE user_id IN (?, ?)",
-            [userId, emptyUserId]
-        );
+      await db.execute(
+        "DELETE FROM user_song_preferences WHERE user_id IN (?, ?)",
+                       [userId, emptyUserId]
+      );
 
-        if (createdSongIds.length > 0) {
-            const placeholders = createdSongIds
-                .map(() => "?")
-                .join(", ");
-
-            await db.execute(
-                `DELETE FROM songs WHERE id IN (${placeholders})`,
-                createdSongIds
-            );
-        }
+      if (createdSongIds.length > 0) {
+        const placeholders = createdSongIds
+        .map(() => "?")
+        .join(", ");
 
         await db.execute(
-            "DELETE FROM users WHERE user_id IN (?, ?)",
-            [userId, emptyUserId]
+          `DELETE FROM songs WHERE id IN (${placeholders})`,
+                         createdSongIds
         );
+      }
 
+      await db.execute(
+        "DELETE FROM users WHERE user_id IN (?, ?)",
+                       [userId, emptyUserId]
+      );
     } catch (error) {
-        console.error(
-            "Recommendation test cleanup failed:",
-            error.message
-        );
-
+      console.error(
+        "Recommendation test cleanup failed:",
+        error.message
+      );
     } finally {
-        // Always close the MySQL connection pool,
-        // even if database cleanup fails.
-        await db.end();
+      // Always close the MySQL connection pool,
+      // even if database cleanup fails.
+      await db.end();
     }
-});
+  });
 
   test("returns ranked recommendations with 0-100 similarity scores", async () => {
     const response = await request(app)
-      .get(`/api/recommendations/${userId}`)
-      .expect(200);
+    .get(`/api/recommendations/${userId}`)
+    .expect(200);
 
     expect(response.body.success).toBe(true);
     expect(Array.isArray(response.body.recommendations)).toBe(true);
@@ -127,12 +144,12 @@ describe("Recommendation API - Database Integration", () => {
 
     const highMatch = results.find(
       (result) =>
-        result.song.spotifyId === `high-match-${runId}`
+      result.song.spotifyId === `high-match-${runId}`
     );
 
     const lowMatch = results.find(
       (result) =>
-        result.song.spotifyId === `low-match-${runId}`
+      result.song.spotifyId === `low-match-${runId}`
     );
 
     expect(highMatch).toBeDefined();
@@ -149,7 +166,7 @@ describe("Recommendation API - Database Integration", () => {
     expect(
       results.some(
         (result) =>
-          result.song.spotifyId === `preferred-${runId}`
+        result.song.spotifyId === `preferred-${runId}`
       )
     ).toBe(false);
 
@@ -158,12 +175,81 @@ describe("Recommendation API - Database Integration", () => {
       expect(result.score).toBeGreaterThanOrEqual(0);
       expect(result.score).toBeLessThanOrEqual(100);
     }
+
+    // SCRUM-154: Verify the entire recommendation list
+    // is ranked in descending similarity order.
+    for (let i = 1; i < results.length; i++) {
+      expect(results[i - 1].score)
+      .toBeGreaterThanOrEqual(results[i].score);
+    }
+
+    // SCRUM-154: Verify that every recommendation
+    // has a unique Spotify ID.
+    const spotifyIds = results.map(
+      (result) => result.song.spotifyId
+    );
+
+    expect(new Set(spotifyIds).size)
+    .toBe(spotifyIds.length);
+  });
+
+  // SCRUM-154: Verify zero-similarity candidate exclusion
+  // through the real database-backed recommendation endpoint.
+  test("excludes candidates with zero similarity", async () => {
+    const response = await request(app)
+    .get(`/api/recommendations/${userId}`)
+    .expect(200);
+
+    expect(response.body.success).toBe(true);
+    expect(Array.isArray(response.body.recommendations)).toBe(true);
+
+    const results = response.body.recommendations;
+
+    expect(results.length).toBeGreaterThan(0);
+
+    // Ensure the unrelated candidate is not recommended.
+    expect(
+      results.some(
+        (result) =>
+        result.song.spotifyId === `zero-match-${runId}`
+      )
+    ).toBe(false);
+
+    // Every returned recommendation must have a positive score.
+    for (const result of results) {
+      expect(result.score).toBeGreaterThan(0);
+    }
+  });
+
+  // SCRUM-154: Verify that incomplete song metadata
+  // does not cause errors or inflate similarity scores.
+  test("handles incomplete candidate metadata without inflating scores", async () => {
+    const response = await request(app)
+    .get(`/api/recommendations/${userId}`)
+    .expect(200);
+
+    expect(response.body.success).toBe(true);
+    expect(Array.isArray(response.body.recommendations)).toBe(true);
+
+    const result = response.body.recommendations.find(
+      (recommendation) =>
+      recommendation.song.spotifyId ===
+      `missing-metadata-${runId}`
+    );
+
+    expect(result).toBeDefined();
+
+    // Matching artist: 40 points.
+    // No shared genres: 0 points.
+    // Missing duration: 0 points.
+    // Expected total: 40 points.
+    expect(result.score).toBe(40);
   });
 
   test("returns an empty array when a user has no preferences", async () => {
     const response = await request(app)
-      .get(`/api/recommendations/${emptyUserId}`)
-      .expect(200);
+    .get(`/api/recommendations/${emptyUserId}`)
+    .expect(200);
 
     expect(response.body).toEqual({
       success: true,
@@ -176,8 +262,8 @@ describe("Recommendation API - Database Integration", () => {
 describe("Recommendation API - Request Validation", () => {
   test("rejects an invalid user ID with HTTP 400", async () => {
     const response = await request(app)
-      .get("/api/recommendations/not-a-valid-uuid")
-      .expect(400);
+    .get("/api/recommendations/not-a-valid-uuid")
+    .expect(400);
 
     expect(response.body).toEqual({
       success: false,
@@ -187,8 +273,8 @@ describe("Recommendation API - Request Validation", () => {
 
   test("rejects a non-UUID identifier", async () => {
     const response = await request(app)
-      .get("/api/recommendations/12345")
-      .expect(400);
+    .get("/api/recommendations/12345")
+    .expect(400);
 
     expect(response.body.success).toBe(false);
   });

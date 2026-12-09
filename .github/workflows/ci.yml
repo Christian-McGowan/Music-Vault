@@ -69,6 +69,75 @@ jobs:
         working-directory: backend
         run: npm test
 
+      # SCRUM-155: Live HTTP integration against an isolated MySQL fixture.
+      - name: Verify live recommendation CSV and analytics integration
+        env:
+          DB_NAME: musicvault_csv_smoke
+          PORT: "5001"
+          MYSQL_CONTAINER: ${{ job.services.mysql.id }}
+        run: |
+          set -euo pipefail
+
+          docker exec -i "$MYSQL_CONTAINER" \
+            mysql -uroot -prootpassword <<'SQL'
+          CREATE DATABASE musicvault_csv_smoke
+            CHARACTER SET utf8mb4
+            COLLATE utf8mb4_unicode_ci;
+          GRANT ALL PRIVILEGES ON musicvault_csv_smoke.*
+            TO 'musicvault'@'%';
+          SQL
+
+          mysql --host=127.0.0.1 --port=3306 \
+            --user=musicvault --password=testpassword \
+            musicvault_csv_smoke < backend/database/schema.sql
+
+          mysql --host=127.0.0.1 --port=3306 \
+            --user=musicvault --password=testpassword \
+            musicvault_csv_smoke \
+            < backend/database/seed-recommendation-demo.sql
+
+          LOG_FILE="$RUNNER_TEMP/musicvault-csv-smoke.log"
+
+          (cd backend && exec node src/server.js) \
+            > "$LOG_FILE" 2>&1 &
+
+          SERVER_PID=$!
+          trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT
+
+          READY=false
+
+          for attempt in {1..30}; do
+            if ! kill -0 "$SERVER_PID" 2>/dev/null; then
+              echo "Backend terminated before becoming ready."
+              cat "$LOG_FILE"
+              exit 1
+            fi
+
+            if curl -fsS --max-time 2 \
+              http://127.0.0.1:5001/api/recommendations/11111111-1111-4111-8111-111111111111 \
+              > /dev/null 2>&1; then
+              READY=true
+              break
+            fi
+
+            sleep 1
+          done
+
+          if [ "$READY" != "true" ]; then
+            echo "Backend did not become ready."
+            cat "$LOG_FILE"
+            exit 1
+          fi
+
+          echo "Backend is ready for live integration testing."
+
+          python3 scripts/verify-recommendation-export.py \
+            --base-url http://127.0.0.1:5001 || {
+              cat "$LOG_FILE"
+              exit 1
+            }
+
+
   frontend:
     name: Frontend Build
     runs-on: ubuntu-latest
@@ -87,6 +156,14 @@ jobs:
       - name: Install frontend dependencies
         working-directory: frontend
         run: npm ci
+
+      # SCRUM-155 / SCRUM-218: Enforce frontend regression tests.
+      - name: Run frontend regression tests
+        working-directory: frontend
+        env:
+          VITE_USE_MOCK_RECOMMENDATIONS: "false"
+          VITE_DEV_USER_ID: "11111111-1111-4111-8111-111111111111"
+        run: npm test -- --maxWorkers=2 --reporter=dot
 
       - name: Build frontend
         working-directory: frontend

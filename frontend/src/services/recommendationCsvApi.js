@@ -1,3 +1,4 @@
+
 const API_BASE_URL = (
   import.meta.env.VITE_API_BASE_URL ||
   "http://127.0.0.1:5001"
@@ -16,25 +17,28 @@ export async function downloadRecommendationCsv(userId) {
     throw new Error("Unable to download recommendations.");
   }
 
+  // Validate the media type independently of optional parameters.
   const contentType = response.headers.get("content-type") || "";
+  const mediaType = contentType.split(";")[0].trim().toLowerCase();
 
-  if (!contentType.toLowerCase().includes("text/csv")) {
+  if (mediaType !== "text/csv") {
     throw new Error("Invalid CSV export response.");
   }
 
   const blob = await response.blob();
+  const link = document.createElement("a");
   const url = URL.createObjectURL(blob);
 
   try {
-    const link = document.createElement("a");
     link.href = url;
     link.download = "musicvault-recommendations.csv";
     link.style.display = "none";
 
     document.body.appendChild(link);
     link.click();
-    link.remove();
   } finally {
+    // Clean up both resources even if initiating the download fails.
+    link.remove();
     URL.revokeObjectURL(url);
   }
 }

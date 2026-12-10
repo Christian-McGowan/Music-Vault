@@ -14,11 +14,81 @@ const SPOTIFY_TOKEN_URL =
 const SPOTIFY_API_BASE_URL =
     "https://api.spotify.com/v1";
 
+// Maximum duration for each Spotify HTTP request.
+const SPOTIFY_REQUEST_TIMEOUT_MS = 10000;
+
 // In-memory access-token cache.
 // Tokens are stored only within this backend process.
 
 let cachedToken = null;
 let pendingTokenRequest = null;
+
+
+// Execute Spotify requests with a bounded timeout and safe errors.
+
+async function fetchSpotifyJson(url, options, operation) {
+    const controller = new AbortController();
+
+    const timeout = setTimeout(() => {
+        controller.abort();
+    }, SPOTIFY_REQUEST_TIMEOUT_MS);
+
+    try {
+        let response;
+
+        try {
+            response = await fetch(url, {
+                ...options,
+                signal: controller.signal,
+            });
+        } catch {
+            if (controller.signal.aborted) {
+                throw new Error(`${operation} timed out.`);
+            }
+
+            throw new Error(`${operation}: network error.`);
+        }
+
+        if (!response.ok) {
+            // Cancel the unused response body when available.
+            if (response.body) {
+                await response.body.cancel().catch(() => {});
+            }
+
+            throw new Error(
+                `${operation} failed (${response.status})`
+            );
+        }
+
+        let data;
+
+        try {
+            data = await response.json();
+        } catch {
+            if (controller.signal.aborted) {
+                throw new Error(`${operation} timed out.`);
+            }
+
+            throw new Error(
+                `${operation}: invalid JSON response.`
+            );
+        }
+
+        if (
+            !data ||
+            typeof data !== "object" ||
+            Array.isArray(data)
+        ) {
+            throw new Error(
+                `${operation}: invalid response format.`
+            );
+        }
+
+        return data;
+    } finally {
+        clearTimeout(timeout);
+    }
+}
 
 
 // Validate required Spotify credentials.
@@ -56,28 +126,20 @@ async function requestNewToken() {
         `${clientId}:${clientSecret}`
     ).toString("base64");
 
-    const response = await fetch(SPOTIFY_TOKEN_URL, {
-        method: "POST",
-        headers: {
-            Authorization: `Basic ${credentials}`,
-            "Content-Type": "application/x-www-form-urlencoded",
+    const data = await fetchSpotifyJson(
+        SPOTIFY_TOKEN_URL,
+        {
+            method: "POST",
+            headers: {
+                Authorization: `Basic ${credentials}`,
+                "Content-Type": "application/x-www-form-urlencoded",
+            },
+            body: new URLSearchParams({
+                grant_type: "client_credentials",
+            }),
         },
-        body: new URLSearchParams({
-            grant_type: "client_credentials",
-        }),
-    });
-
-    const data = await response.json();
-
-    if (!response.ok) {
-        throw new Error(
-            `Spotify authentication failed (${response.status}): ${
-                data.error_description ||
-                data.error ||
-                "Unknown Spotify error"
-            }`
-        );
-    }
+        "Spotify authentication"
+    );
 
     if (
         typeof data.access_token !== "string" ||
@@ -192,27 +254,15 @@ async function spotifyRequest(endpoint, accessToken) {
         );
     }
 
-    const response = await fetch(
+    return fetchSpotifyJson(
         `${SPOTIFY_API_BASE_URL}${endpoint}`,
         {
             headers: {
                 Authorization: `Bearer ${accessToken}`,
             },
-        }
+        },
+        "Spotify API request"
     );
-
-    const data = await response.json();
-
-    if (!response.ok) {
-        throw new Error(
-            `Spotify API request failed (${response.status}): ${
-                data.error?.message ||
-                "Unknown Spotify error"
-            }`
-        );
-    }
-
-    return data;
 }
 
 

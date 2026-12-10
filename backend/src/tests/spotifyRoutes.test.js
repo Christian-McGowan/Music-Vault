@@ -123,4 +123,94 @@ describe("Spotify API routes", () => {
             message: "Spotify track lookup failed.",
         });
     });
+
+    // SCRUM-140: Safe error handling and recovery.
+
+    test("does not expose internal search errors in responses or logs", async () => {
+        const logSpy = jest.spyOn(console, "error")
+            .mockImplementation(() => {});
+
+        try {
+            searchTracks.mockRejectedValueOnce(
+                new Error("Sensitive upstream details")
+            );
+
+            const response = await request(app)
+                .get("/api/spotify/search")
+                .query({ q: "Example Song" })
+                .expect(500);
+
+            expect(response.body).toEqual({
+                success: false,
+                message: "Spotify search failed.",
+            });
+
+            expect(logSpy).toHaveBeenCalledWith(
+                "Spotify search failed."
+            );
+
+            expect(JSON.stringify(logSpy.mock.calls))
+                .not.toContain("Sensitive upstream details");
+        } finally {
+            logSpy.mockRestore();
+        }
+    });
+
+    test("does not expose internal track lookup errors in responses or logs", async () => {
+        const logSpy = jest.spyOn(console, "error")
+            .mockImplementation(() => {});
+
+        try {
+            getTrackById.mockRejectedValueOnce(
+                new Error("Sensitive upstream details")
+            );
+
+            const response = await request(app)
+                .get("/api/spotify/tracks/example-id")
+                .expect(500);
+
+            expect(response.body).toEqual({
+                success: false,
+                message: "Spotify track lookup failed.",
+            });
+
+            expect(logSpy).toHaveBeenCalledWith(
+                "Spotify track lookup failed."
+            );
+
+            expect(JSON.stringify(logSpy.mock.calls))
+                .not.toContain("Sensitive upstream details");
+        } finally {
+            logSpy.mockRestore();
+        }
+    });
+
+    test("accepts subsequent searches after a Spotify failure", async () => {
+        searchTracks
+            .mockRejectedValueOnce(
+                new Error("Spotify API request timed out.")
+            )
+            .mockResolvedValueOnce([
+                {
+                    spotifyId: "recovered-track",
+                    title: "Recovered Song",
+                },
+            ]);
+
+        await request(app)
+            .get("/api/spotify/search")
+            .query({ q: "Example Song" })
+            .expect(500);
+
+        const response = await request(app)
+            .get("/api/spotify/search")
+            .query({ q: "Recovered Song" })
+            .expect(200);
+
+        expect(response.body.success).toBe(true);
+        expect(response.body.count).toBe(1);
+        expect(response.body.tracks[0].spotifyId)
+            .toBe("recovered-track");
+    });
+
 });

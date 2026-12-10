@@ -1,3 +1,4 @@
+
 const express = require("express");
 
 const {
@@ -25,8 +26,8 @@ router.get("/search", async (req, res) => {
             count: tracks.length,
             tracks,
         });
-    } catch (error) {
-        console.error("Spotify search failed:", error.message);
+    } catch {
+        console.error("Spotify search failed.");
 
         res.status(500).json({
             success: false,
@@ -43,8 +44,8 @@ router.get("/tracks/:id", async (req, res) => {
             success: true,
             track,
         });
-    } catch (error) {
-        console.error("Spotify track lookup failed:", error.message);
+    } catch {
+        console.error("Spotify track lookup failed.");
 
         res.status(500).json({
             success: false,

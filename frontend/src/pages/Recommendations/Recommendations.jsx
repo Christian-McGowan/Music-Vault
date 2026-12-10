@@ -309,9 +309,22 @@ function Recommendations() {
 
           {!useMockRecommendations && (
             <div className="recommendations-export">
+              {/* SCRUM-221: Explain the full-dataset export contract. */}
+              <p
+                id="recommendations-export-scope"
+                className="recommendations-export-scope"
+              >
+                Showing {sortedRecommendations.length} of{" "}
+                {recommendations.length} recommendations.
+                {" "}CSV exports all recommendations in highest-match
+                order, regardless of filters or sorting.
+                {" "}Results are generated again when you download.
+              </p>
+
               <button
                 type="button"
                 className="recommendations-download-button"
+                aria-describedby="recommendations-export-scope"
                 onClick={handleCsvDownload}
                 disabled={csvDownloading}
               >

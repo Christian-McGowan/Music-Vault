@@ -1,4 +1,3 @@
-
 const db = require("../../config/db");
 
 const {
@@ -11,6 +10,21 @@ const {
 // Both preference and candidate songs now use the same mapper.
 
 const mapPreferenceRowToSong = mapSongRowToSong;
+
+
+// SCRUM-169: Verify that the preference owner exists
+// in the MySQL users table before creating a preference.
+async function preferenceUserExists(userId) {
+    const [rows] = await db.execute(
+        `SELECT 1
+         FROM users
+         WHERE user_id = ?
+         LIMIT 1`,
+        [userId]
+    );
+
+    return rows.length > 0;
+}
 
 
 async function createPreference(userId, songId) {
@@ -65,6 +79,7 @@ async function deletePreferenceById(id) {
 
 
 module.exports = {
+    preferenceUserExists,
     createPreference,
     getPreferencesByUser,
     deletePreferenceById,

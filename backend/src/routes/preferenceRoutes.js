@@ -1,15 +1,17 @@
 const express = require("express");
 
 const { validatePreference } = require("../utils/preferenceValidation");
+
 const {
+    preferenceUserExists,
     createPreference,
     getPreferencesByUser,
     deletePreferenceById,
 } = require("../models/preferenceModel");
+
 const {
     getSongBySpotifyId,
 } = require("../models/songModel");
-
 
 const {
     getTrackById: lookupSpotifyTrackForPreference,
@@ -21,6 +23,7 @@ const {
 } = require("../services/spotifyCatalogPersistence");
 
 const router = express.Router();
+
 
 function formatPreference(row) {
     let genres = row.genres;
@@ -48,6 +51,7 @@ function formatPreference(row) {
     };
 }
 
+
 router.post("/", async (req, res) => {
     const {
         userId,
@@ -72,8 +76,29 @@ router.post("/", async (req, res) => {
     }
 
     try {
-
         let song = await getSongBySpotifyId(songId);
+
+        if (!song && !isSpotifyTrackId(songId)) {
+            return res.status(404).json({
+                success: false,
+                message: "Song not found.",
+            });
+        }
+
+        // SCRUM-169: Explicitly verify that the user exists
+        // before attempting to create a preference.
+        //
+        // This avoids relying exclusively on a database
+        // foreign-key exception for expected validation errors.
+
+        const userExists = await preferenceUserExists(userId);
+
+        if (!userExists) {
+            return res.status(404).json({
+                success: false,
+                message: "User not found.",
+            });
+        }
 
         // A real Spotify search result may not yet exist locally.
         // Retrieve authoritative metadata before saving a preference.
@@ -111,7 +136,6 @@ router.post("/", async (req, res) => {
             });
         }
 
-
         const preferenceId = await createPreference(userId, song.id);
 
         return res.status(201).json({
@@ -125,8 +149,8 @@ router.post("/", async (req, res) => {
                 genre,
             },
         });
-    } catch (error) {
 
+    } catch (error) {
         if (error.code === "ER_DUP_ENTRY") {
             return res.status(409).json({
                 success: false,
@@ -134,6 +158,9 @@ router.post("/", async (req, res) => {
             });
         }
 
+        // Preserve the inherited foreign-key error handler
+        // as a fallback if referenced data changes after
+        // validation but before insertion.
         if (error.code === "ER_NO_REFERENCED_ROW_2") {
             return res.status(404).json({
                 success: false,
@@ -150,6 +177,7 @@ router.post("/", async (req, res) => {
     }
 });
 
+
 router.get("/:userId", async (req, res) => {
     const { userId } = req.params;
 
@@ -162,6 +190,7 @@ router.get("/:userId", async (req, res) => {
             success: true,
             preferences,
         });
+
     } catch (error) {
         console.error("Failed to retrieve preferences:", error);
 
@@ -171,6 +200,7 @@ router.get("/:userId", async (req, res) => {
         });
     }
 });
+
 
 router.delete("/:id", async (req, res) => {
     const { id } = req.params;
@@ -191,6 +221,7 @@ router.delete("/:id", async (req, res) => {
                 id: Number(id),
             },
         });
+
     } catch (error) {
         console.error("Failed to delete preference:", error);
 
@@ -200,5 +231,6 @@ router.delete("/:id", async (req, res) => {
         });
     }
 });
+
 
 module.exports = router;

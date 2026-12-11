@@ -5,11 +5,13 @@ const app = require("../src/app");
 const db = require("../config/db");
 const { createSong } = require("../src/models/songModel");
 
+
 describe("Preference API", () => {
     const runId = crypto.randomUUID();
 
     const users = {};
     const songs = {};
+
 
     async function createTestUser(name) {
         const userId = crypto.randomUUID();
@@ -25,6 +27,7 @@ describe("Preference API", () => {
 
         return userId;
     }
+
 
     async function createTestSong(name, options = {}) {
         const spotifyId = `${name}-${runId}`;
@@ -50,6 +53,7 @@ describe("Preference API", () => {
 
         return songs[name];
     }
+
 
     beforeAll(async () => {
         await createTestUser("create");
@@ -97,6 +101,7 @@ describe("Preference API", () => {
         });
     });
 
+
     afterAll(async () => {
         // Remove preference rows first because they reference users and songs.
         await db.execute(
@@ -127,6 +132,7 @@ describe("Preference API", () => {
         await db.end();
     });
 
+
     test("POST /api/preferences creates a database-backed preference", async () => {
         const response = await request(app)
             .post("/api/preferences")
@@ -154,6 +160,7 @@ describe("Preference API", () => {
         expect(response.body.preference.id).toBeDefined();
     });
 
+
     test("POST /api/preferences allows genre to be omitted", async () => {
         const response = await request(app)
             .post("/api/preferences")
@@ -168,6 +175,7 @@ describe("Preference API", () => {
         expect(response.body.success).toBe(true);
         expect(response.body.preference.genre).toBeNull();
     });
+
 
     test("POST /api/preferences rejects a request missing a required field", async () => {
         const response = await request(app)
@@ -186,6 +194,7 @@ describe("Preference API", () => {
         });
     });
 
+
     test("POST /api/preferences rejects a whitespace-only required field", async () => {
         const response = await request(app)
             .post("/api/preferences")
@@ -203,6 +212,7 @@ describe("Preference API", () => {
             message: "Missing or invalid required field: title",
         });
     });
+
 
     test("GET /api/preferences/:userId returns only that user's preferences", async () => {
         await request(app)
@@ -244,6 +254,7 @@ describe("Preference API", () => {
         );
     });
 
+
     test("GET /api/preferences/:userId returns an empty array when no preferences exist", async () => {
         const response = await request(app)
             .get(`/api/preferences/${users.empty}`)
@@ -254,6 +265,7 @@ describe("Preference API", () => {
             preferences: [],
         });
     });
+
 
     test("DELETE /api/preferences/:id removes an existing database preference", async () => {
         const createResponse = await request(app)
@@ -283,6 +295,7 @@ describe("Preference API", () => {
         expect(getResponse.body.preferences).toEqual([]);
     });
 
+
     test("DELETE /api/preferences/:id returns 404 when preference does not exist", async () => {
         const response = await request(app)
             .delete("/api/preferences/999999999")
@@ -293,6 +306,116 @@ describe("Preference API", () => {
             message: "Preference not found.",
         });
     });
+
+
+    // SCRUM-169 / SCRUM-153
+    // Regression coverage for PREF-09:
+    // A nonexistent user must receive HTTP 404 instead of HTTP 500.
+    // No invalid preference may be persisted.
+
+    test("POST /api/preferences rejects a nonexistent user without creating a preference", async () => {
+        const nonexistentUserId = crypto.randomUUID();
+
+        // Confirm the user does not exist in MySQL.
+        const [usersBefore] = await db.execute(
+            "SELECT user_id FROM users WHERE user_id = ?",
+            [nonexistentUserId]
+        );
+
+        expect(usersBefore).toHaveLength(0);
+
+        // Use a valid existing song so this test specifically
+        // exercises user existence validation.
+        const response = await request(app)
+            .post("/api/preferences")
+            .send({
+                userId: nonexistentUserId,
+                songId: songs.create.spotifyId,
+                title: "Example Song",
+                artist: "Example Artist",
+                genre: "Alternative",
+            })
+            .expect(404);
+
+        expect(response.body).toEqual({
+            success: false,
+            message: "User not found.",
+        });
+
+        // Verify that no preference was created for the invalid user.
+        const [preferencesAfter] = await db.execute(
+            `SELECT id
+             FROM user_song_preferences
+             WHERE user_id = ?`,
+            [nonexistentUserId]
+        );
+
+        expect(preferencesAfter).toHaveLength(0);
+    });
+
+
+    // SCRUM-153
+    // Regression coverage for PREF-10:
+    // A song that does not exist in MySQL must be rejected
+    // according to the inherited Preference API contract.
+
+    test("POST /api/preferences rejects an unpersisted song without creating a preference", async () => {
+        const nonexistentSpotifyId =
+            `missing-song-${crypto.randomUUID()}`;
+
+        // Confirm the song does not exist in MySQL.
+        const [songsBefore] = await db.execute(
+            "SELECT id FROM songs WHERE spotify_id = ?",
+            [nonexistentSpotifyId]
+        );
+
+        expect(songsBefore).toHaveLength(0);
+
+        // Record the valid test user's initial preference count.
+        const [preferencesBefore] = await db.execute(
+            `SELECT COUNT(*) AS total
+             FROM user_song_preferences
+             WHERE user_id = ?`,
+            [users.empty]
+        );
+
+        const response = await request(app)
+            .post("/api/preferences")
+            .send({
+                userId: users.empty,
+                songId: nonexistentSpotifyId,
+                title: "Unstored Test Song",
+                artist: "Test Artist",
+                genre: "Rock",
+            })
+            .expect(404);
+
+        expect(response.body).toEqual({
+            success: false,
+            message: "Song not found.",
+        });
+
+        // Verify the user's preference count has not changed.
+        const [preferencesAfter] = await db.execute(
+            `SELECT COUNT(*) AS total
+             FROM user_song_preferences
+             WHERE user_id = ?`,
+            [users.empty]
+        );
+
+        expect(Number(preferencesAfter[0].total)).toBe(
+            Number(preferencesBefore[0].total)
+        );
+
+        // Verify the rejected request did not create a song record.
+        const [songsAfter] = await db.execute(
+            "SELECT id FROM songs WHERE spotify_id = ?",
+            [nonexistentSpotifyId]
+        );
+
+        expect(songsAfter).toHaveLength(0);
+    });
+
 
     test("POST /api/preferences rejects a duplicate preference", async () => {
         const payload = {

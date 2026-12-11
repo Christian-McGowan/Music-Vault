@@ -452,4 +452,216 @@ describe("Spotify Service", () => {
             album: "Imagine",
         });
     });
+
+    // SCRUM-140: Spotify API reliability regression tests.
+
+    test("handles authentication network failures and allows recovery", async () => {
+        fetchSpy
+            .mockRejectedValueOnce(
+                new Error("Connection refused")
+            )
+            .mockResolvedValueOnce(tokenResponse());
+
+        await expect(
+            getClientCredentialsToken()
+        ).rejects.toThrow(
+            "Spotify authentication: network error."
+        );
+
+        const result = await getClientCredentialsToken();
+
+        expect(result.accessToken).toBe("mock-access-token");
+        expect(fetchSpy).toHaveBeenCalledTimes(2);
+    });
+
+    test("handles Spotify API network failures", async () => {
+        fetchSpy.mockRejectedValue(
+            new Error("Connection refused")
+        );
+
+        await expect(
+            spotifyRequest("/search", "mock-access-token")
+        ).rejects.toThrow(
+            "Spotify API request: network error."
+        );
+    });
+
+    test("handles malformed authentication JSON", async () => {
+        const response = mockResponse({});
+
+        response.json.mockRejectedValue(
+            new SyntaxError("Invalid JSON")
+        );
+
+        fetchSpy.mockResolvedValue(response);
+
+        await expect(
+            getClientCredentialsToken()
+        ).rejects.toThrow(
+            "Spotify authentication: invalid JSON response."
+        );
+    });
+
+    test("handles malformed Spotify API JSON", async () => {
+        const response = mockResponse({});
+
+        response.json.mockRejectedValue(
+            new SyntaxError("Invalid JSON")
+        );
+
+        fetchSpy.mockResolvedValue(response);
+
+        await expect(
+            spotifyRequest("/search", "mock-access-token")
+        ).rejects.toThrow(
+            "Spotify API request: invalid JSON response."
+        );
+    });
+
+    test.each([null, [], "invalid response", 123])(
+        "rejects invalid Spotify response format: %p",
+        async (body) => {
+            fetchSpy.mockResolvedValue(mockResponse(body));
+
+            await expect(
+                spotifyRequest("/search", "mock-access-token")
+            ).rejects.toThrow(
+                "Spotify API request: invalid response format."
+            );
+        }
+    );
+
+    test("does not expose raw upstream error details", async () => {
+        fetchSpy.mockResolvedValue(
+            mockResponse({
+                error: {
+                    message: "Sensitive upstream details",
+                },
+            }, 429)
+        );
+
+        await expect(
+            spotifyRequest("/search", "mock-access-token")
+        ).rejects.toThrow(
+            /^Spotify API request failed \(429\)$/
+        );
+    });
+
+    test("preserves HTTP errors when the response is not JSON", async () => {
+        const response = mockResponse({}, 503);
+
+        response.json.mockRejectedValue(
+            new SyntaxError("Invalid JSON")
+        );
+
+        fetchSpy.mockResolvedValue(response);
+
+        await expect(
+            spotifyRequest("/search", "mock-access-token")
+        ).rejects.toThrow(
+            "Spotify API request failed (503)"
+        );
+
+        expect(response.json).not.toHaveBeenCalled();
+    });
+
+    test("recovers from a failed search without requesting another token", async () => {
+        fetchSpy
+            .mockResolvedValueOnce(tokenResponse())
+            .mockRejectedValueOnce(
+                new Error("Network unavailable")
+            )
+            .mockResolvedValueOnce(
+                mockResponse({
+                    tracks: {
+                        items: [{
+                            id: "recovered-track",
+                            name: "Recovered Song",
+                            artists: [],
+                        }],
+                    },
+                })
+            );
+
+        await expect(
+            searchTracks("Example Song")
+        ).rejects.toThrow(
+            "Spotify API request: network error."
+        );
+
+        const result = await searchTracks("Recovered Song");
+
+        expect(result).toHaveLength(1);
+        expect(result[0].spotifyId).toBe("recovered-track");
+        expect(fetchSpy).toHaveBeenCalledTimes(3);
+    });
+
+    test.each([
+        ["authentication", "Spotify authentication"],
+        ["api", "Spotify API request"],
+    ])("aborts a timed-out %s request", async (type, operation) => {
+        jest.useFakeTimers();
+
+        try {
+            fetchSpy.mockImplementation((url, options) =>
+                new Promise((resolve, reject) => {
+                    options.signal.addEventListener(
+                        "abort",
+                        () => reject(new Error("Request aborted")),
+                        { once: true }
+                    );
+                })
+            );
+
+            const pending = type === "authentication"
+                ? getClientCredentialsToken()
+                : spotifyRequest("/search", "mock-access-token");
+
+            const assertion = expect(pending).rejects.toThrow(
+                `${operation} timed out.`
+            );
+
+            await jest.advanceTimersByTimeAsync(10000);
+            await assertion;
+
+            expect(
+                fetchSpy.mock.calls[0][1].signal.aborted
+            ).toBe(true);
+        } finally {
+            jest.useRealTimers();
+        }
+    });
+
+    test("times out while reading the Spotify response body", async () => {
+        jest.useFakeTimers();
+
+        try {
+            fetchSpy.mockImplementation(async (url, options) => ({
+                ok: true,
+                status: 200,
+                json: () => new Promise((resolve, reject) => {
+                    options.signal.addEventListener(
+                        "abort",
+                        () => reject(new Error("Body read aborted")),
+                        { once: true }
+                    );
+                }),
+            }));
+
+            const pending = spotifyRequest(
+                "/search",
+                "mock-access-token"
+            );
+
+            const assertion = expect(pending).rejects.toThrow(
+                "Spotify API request timed out."
+            );
+
+            await jest.advanceTimersByTimeAsync(10000);
+            await assertion;
+        } finally {
+            jest.useRealTimers();
+        }
+    });
+
 });

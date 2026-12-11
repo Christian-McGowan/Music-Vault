@@ -13,6 +13,15 @@ const {
     getSongBySpotifyId,
 } = require("../models/songModel");
 
+const {
+    getTrackById: lookupSpotifyTrackForPreference,
+} = require("../services/spotifyService");
+
+const {
+    isSpotifyTrackId,
+    persistSpotifyTracks,
+} = require("../services/spotifyCatalogPersistence");
+
 const router = express.Router();
 
 
@@ -67,9 +76,9 @@ router.post("/", async (req, res) => {
     }
 
     try {
-        const song = await getSongBySpotifyId(songId);
+        let song = await getSongBySpotifyId(songId);
 
-        if (!song) {
+        if (!song && !isSpotifyTrackId(songId)) {
             return res.status(404).json({
                 success: false,
                 message: "Song not found.",
@@ -88,6 +97,42 @@ router.post("/", async (req, res) => {
             return res.status(404).json({
                 success: false,
                 message: "User not found.",
+            });
+        }
+
+        // A real Spotify search result may not yet exist locally.
+        // Retrieve authoritative metadata before saving a preference.
+        if (!song && isSpotifyTrackId(songId)) {
+            let track = null;
+
+            try {
+                track = await lookupSpotifyTrackForPreference(songId);
+            } catch (error) {
+                const notFound =
+                    /^Spotify API request failed \(404\):/
+                        .test(error.message || "");
+
+                if (!notFound) {
+                    return res.status(502).json({
+                        success: false,
+                        message:
+                            "Unable to retrieve song from Spotify. " +
+                            "Please try again.",
+                    });
+                }
+            }
+
+            if (track?.spotifyId === songId) {
+                await persistSpotifyTracks([track]);
+
+                song = await getSongBySpotifyId(songId);
+            }
+        }
+
+        if (!song) {
+            return res.status(404).json({
+                success: false,
+                message: "Song not found.",
             });
         }
 

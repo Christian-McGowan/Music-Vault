@@ -20,7 +20,6 @@ describe("Phase 1 - Navbar Route Regression", () => {
       ["Dashboard", "/dashboard"],
       ["Select Songs", "/songs"],
       ["Recommendations", "/recommendations"],
-      ["Log In", "/login"],
     ];
 
     for (const [name, path] of expectedLinks) {

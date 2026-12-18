@@ -43,13 +43,6 @@ function Navbar() {
         </NavLink>
 
         <div className="navbar-actions">
-          <NavLink
-            to="/login"
-            className="navbar-login-button"
-            onClick={closeMenu}
-          >
-            Log In
-          </NavLink>
           <div className="navbar-theme-control">
             <span className="navbar-theme-icon" aria-hidden="true">
               ☀
